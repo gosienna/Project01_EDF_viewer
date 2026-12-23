@@ -23,6 +23,7 @@ import {
   readParquetNumericColumns,
   uniqueChannelLabel,
 } from '../utils/parquetImport'
+import { findDuplicateLabels, formatChannelRange, getChannelDetails, getChannelDisplayName, getChannelTransducer } from '../utils/channelInfo'
 import ChannelYRangeDialog from './ChannelYRangeDialog'
 import ComparePopup from './ComparePopup'
 import ExportDataDialog from './ExportDataDialog'
@@ -1755,6 +1756,9 @@ const SignalViewer = ({ edfData, onBack }) => {
     () => Object.fromEntries(allChannels.map((ch) => [ch.id, ch])),
     [allChannels]
   )
+
+  const duplicateLabels = useMemo(() => findDuplicateLabels(allChannels), [allChannels])
+  const [labelHoverCard, setLabelHoverCard] = useState(null)
 
   const channelByIdRef = useRef(channelById)
 
@@ -3842,6 +3846,10 @@ const SignalViewer = ({ edfData, onBack }) => {
     )
     const maskColor = maskColorIndex >= 0 ? getBinaryMaskColor(maskColorIndex) : null
     const overlayTargets = getBinaryMaskOverlayTargets(channel.id)
+    const transducer = channel.isImported ? '' : getChannelTransducer(channel)
+    const isDuplicate = duplicateLabels.has(String(channel.label ?? '').trim().toLowerCase())
+    const prefiltering = String(channel.prefiltering ?? '').trim()
+    const rangeText = formatChannelRange(channel.physicalMin, channel.physicalMax)
 
     return (
       <div key={channel.id} className="channel-item">
@@ -3875,12 +3883,26 @@ const SignalViewer = ({ edfData, onBack }) => {
             Remove
           </button>
         </div>
+        {transducer ? (
+          <span
+            className={`channel-transducer${isDuplicate ? ' channel-transducer--duplicate' : ''}`}
+            title={isDuplicate ? 'Another channel shares this label; the transducer tells them apart' : 'Transducer'}
+          >
+            {transducer}
+          </span>
+        ) : null}
         <span className="channel-meta">
           {channel.sampleRate.toFixed(1)} Hz
           {channel.physicalDimension ? ` · ${channel.physicalDimension}` : ''}
+          {rangeText ? ` · ${rangeText}` : ''}
           {channel.isImported ? ' · imported' : ''}
           {isBinary ? ' · binary' : ''}
         </span>
+        {prefiltering ? (
+          <span className="channel-meta channel-meta-prefilter" title="Prefiltering">
+            Filter: {prefiltering}
+          </span>
+        ) : null}
         <select
           className="channel-depiction-select"
           value={format}
@@ -3927,7 +3949,7 @@ const SignalViewer = ({ edfData, onBack }) => {
                       )
                     }
                   />
-                  <span>{targetChannel.label}</span>
+                  <span>{getChannelDisplayName(targetChannel, duplicateLabels)}</span>
                 </label>
               ))
             )}
@@ -4044,7 +4066,7 @@ const SignalViewer = ({ edfData, onBack }) => {
                       )
                     }
                   />
-                  <span>{targetChannel.label}</span>
+                  <span>{getChannelDisplayName(targetChannel, duplicateLabels)}</span>
                 </label>
               ))
             )}
@@ -5026,8 +5048,12 @@ const SignalViewer = ({ edfData, onBack }) => {
                             height: `${heightPercent}%`,
                             width: channelLabelWidth,
                           }}
-                          title={`${labelText} · click to ${chosen ? 'deselect' : 'select'} · drag to reorder`}
-                          onPointerDown={(event) => handleChannelLabelPointerDown(event, strip)}
+                          onPointerEnter={() => setLabelHoverCard({ stripKey: strip.key })}
+                          onPointerLeave={() => setLabelHoverCard((current) => (current?.stripKey === strip.key ? null : current))}
+                          onPointerDown={(event) => {
+                            setLabelHoverCard(null)
+                            handleChannelLabelPointerDown(event, strip)
+                          }}
                           onPointerMove={handleChannelLabelPointerMove}
                           onPointerUp={handleChannelLabelPointerUp}
                           onPointerCancel={handleChannelLabelPointerUp}
@@ -5041,12 +5067,57 @@ const SignalViewer = ({ edfData, onBack }) => {
                               )
                           }
                         >
-                          <span className="channel-strip-label-text" title={labelText}>
+                          <span className="channel-strip-label-text">
                             {labelText}
                           </span>
                         </div>
                       )
                     })}
+                    {(() => {
+                      if (!labelHoverCard || reorderingChannelId != null) return null
+                      const hovered = displayStripLayouts.find(({ strip }) => strip.key === labelHoverCard.stripKey)
+                      if (!hovered) return null
+                      const { strip, topPercent, heightPercent } = hovered
+                      const chosen = strip.kind === 'overlay'
+                        ? strip.channels.every((member) => manipulationSet.has(member.id))
+                        : manipulationSet.has(strip.channels[0]?.id)
+                      const openBelow = topPercent + heightPercent / 2 < 50
+                      return (
+                        <div
+                          className={`channel-hover-card${openBelow ? '' : ' channel-hover-card--above'}`}
+                          style={{
+                            left: 8,
+                            maxWidth: `calc(100% - 16px)`,
+                            ...(openBelow
+                              ? { top: `${topPercent + heightPercent}%` }
+                              : { bottom: `${100 - topPercent}%` }),
+                          }}
+                          role="tooltip"
+                        >
+                          {strip.channels.map((member) => {
+                            const details = getChannelDetails(member)
+                            return (
+                              <div key={member.id} className="channel-hover-card-channel">
+                                <div className="channel-hover-card-title">{member.label}</div>
+                                {details.length > 0 ? (
+                                  <dl className="channel-hover-card-details">
+                                    {details.map((row) => (
+                                      <React.Fragment key={row.name}>
+                                        <dt>{row.name}</dt>
+                                        <dd>{row.value}</dd>
+                                      </React.Fragment>
+                                    ))}
+                                  </dl>
+                                ) : null}
+                              </div>
+                            )
+                          })}
+                          <div className="channel-hover-card-hint">
+                            Click to {chosen ? 'deselect' : 'select'} · drag to reorder
+                          </div>
+                        </div>
+                      )
+                    })()}
                     <div
                       className="channel-label-resize-handle"
                       style={{ left: channelLabelWidth }}
@@ -5369,7 +5440,7 @@ const SignalViewer = ({ edfData, onBack }) => {
                 >
                   {allChannels.map((channel) => (
                     <option key={channel.id} value={channel.id}>
-                      {channel.label}
+                      {getChannelDisplayName(channel, duplicateLabels)}
                       {channel.isAnnotationChannel ? ' (annotation)' : ''}
                       {channel.isImported ? ' (imported)' : ''}
                     </option>
